@@ -197,12 +197,17 @@ impl Driver {
     fn frame(&mut self, events: Vec<Event>) {
         if let Some(previous)=&mut self.last { for id in previous.textures_delta.free.drain() {self.textures.remove(&id);} }
         self.time += 0.016;
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+        // Preserve physical window size when the application changes its UI scale.
+        let logical_size = self.size * self.scale / self.ctx.pixels_per_point();
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, logical_size)),
             events,
             time: Some(self.time),
             ..RawInput::default()
         };
+        if let Some(viewport) = input.viewports.get_mut(&input.viewport_id) {
+            viewport.native_pixels_per_point = Some(self.scale);
+        }
         let mut out = self.ctx.run_ui(input, |ui| self.app.ui(ui));
         for (id, deltas) in out.textures_delta.set.drain() {
             for delta in deltas {
@@ -283,7 +288,7 @@ impl Driver {
     fn pixels(&self) -> (usize, usize, Vec<u8>) {
         let out = self.last.as_ref().expect("a frame");
         let ppp = out.pixels_per_point;
-        let (w, h) = ((self.size.x * ppp) as usize, (self.size.y * ppp) as usize);
+        let (w, h) = ((self.size.x * self.scale) as usize, (self.size.y * self.scale) as usize);
         let mut img = vec![0u8; w * h * 4];
         for px in img.chunks_exact_mut(4) {
             px.copy_from_slice(&[12, 12, 14, 255]);

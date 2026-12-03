@@ -2176,9 +2176,11 @@ impl StudioApp {
                                 theme::regular(9.5 * R),
                                 TEXT,
                             );
-                            let pic = Rect::from_min_max(
+                            let picture_width = (tile.width() - 8.0).max(1.0)
+                                .min((height - 48.0).max(1.0) * 16.0 / 9.0);
+                            let pic = Rect::from_min_size(
                                 pos2(tile.left() + 4.0, number.bottom() + 4.0),
-                                pos2(tile.right() - 2.0, tile.bottom() - 20.0),
+                                vec2(picture_width, picture_width * 9.0 / 16.0),
                             );
                             p.rect_filled(pic, 2.0, Color32::from_rgb(12, 12, 14));
                             if let Some(texture) = self.media_thumb(ctx, clip.media) {
