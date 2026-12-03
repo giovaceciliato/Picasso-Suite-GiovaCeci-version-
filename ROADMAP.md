@@ -127,6 +127,8 @@ Status at 0.9.1 and what was made since.
 - [x] Media: Asset Library (Edit and Audio page toolbars, and the Color page's LUT window): linked folders scanned in the background and remembered, search by file, folder and category, previews (LUT colour ramps, a still, a 15 second sound audition), import into the Media Pool, and `.cube` LUTs applied to the selected clip or node as one undo step
 - [x] Plugins: OpenFX groundwork in the `picasso-ofx` crate: finding `.ofx.bundle` binaries, listing the plugins of a binary in a disposable child process, and describing and rendering one frame of a CPU Filter effect there (developer commands `--list`, `--inspect`, `--describe` and `--render`)
 
+- [x] Media: Color-page Media Pool and scrollable clip strip; visible-row pool rendering and bounded thumbnails; File-menu Picasso bin and editable JSON metadata import/export (see `docs/media-pool.md`; compound bins and other editors' formats are not supported)
+
 ## To do
 
 - [ ] Interface density: finish the pages measured on the 1080p screenshots (`docs/reference/resolve-1080p`). Done: page bar, labelled top toolbars, Cut, Edit, Spectra, Decibel, Photo, Color, Media, Deliver. Every page is at Resolve's 1080p size; next, check the same pages at 4K and at small windows
@@ -144,7 +146,7 @@ Status at 0.9.1 and what was made since.
 - [ ] Multicam: sync by timecode or waveform, live angle previews, switching sound
 - [ ] Audio: choosing the input device, the "Bus 1 -> Auto" output, ADR, audio effect cache, link groups; the 29 sound effects: keyframed knobs, saved presets, and the tail of an echo or reverb after the last clip
 - [ ] Performance: optimised media's menu items and Media Management section are translated (the Cancel button and the "Read as it is" state are done: a copy can be stopped, and a variable frame rate file is read as it is)
-- [ ] Project: libraries, metadata import/export, Lightbox, dual screen, clean feed
+- [ ] Project: libraries, Lightbox, dual screen, clean feed
 - [ ] Help: tutorials (the Welcome dialog was removed); Check for Updates: the release workflow now updates the .deb, .rpm, macOS app, Windows folder and Flatpak in place on every build (`--update-from`), and its first run is still to come (0.6.0's Flatpak test failed because the build container has no `flatpak-session-helper`); the download from GitHub itself is only tried on Windows
 - [ ] Generators: not made yet: Drop Shadow, Stop Motion, Edge Wipe, Dip to Color Dissolve, the lower thirds and Scroll titles, Adjustment Clip, and the camera looks (Night Vision, Binoculars, CCTV, DSLR, Video Camera, Video Call, Drone Overlay)
 - [ ] Project: a single-file project that holds the edit and its media (a ZIP64 file with crash-safe saves), and project libraries

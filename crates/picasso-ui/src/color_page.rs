@@ -98,6 +98,7 @@ enum Picker {
 
 /// The scope shown, what it measured last, and a picker waiting for a click.
 pub(crate) struct ColorPage {
+    pub(crate) media_pool: bool,
     kind: ScopeKind,
     /// The viewer picture and scope kind the data below was measured from.
     measured: Option<(u64, ScopeKind)>,
@@ -303,6 +304,7 @@ fn scope_due(ctx: &Context, last: f64) -> bool {
 impl Default for ColorPage {
     fn default() -> Self {
         Self {
+            media_pool: false,
             kind: ScopeKind::default(),
             measured: None,
             texture: None,
@@ -1212,7 +1214,52 @@ impl StudioApp {
         c.band(3.0, 62.0, 2000.0, PAGE_BAR, BG);
 
         self.color_toolbar2(ui, &c);
-        self.color_gallery(ui, ctx, &c);
+        if self.color.media_pool {
+            let rect = c.rect(3.0, TOOLBAR2_END, 737.5, 365.0).shrink(5.0);
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("color_media_pool")
+                    .max_rect(rect),
+            );
+            child.set_clip_rect(rect.intersect(ui.clip_rect()));
+            child.horizontal_wrapped(|ui| {
+                ui.strong("Media Pool");
+                if ui.button("Import Media...").clicked() {
+                    self.import_dialog(ctx);
+                }
+                for name in ["Search", "Sort", "View options"] {
+                    if ui.button(name).clicked() {
+                        self.pool_tool(name);
+                    }
+                }
+                egui::ComboBox::from_id_salt("color_pool_bin")
+                    .selected_text(self.pool_bin_title())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.pool.bin,
+                            crate::pool::BinView::Master,
+                            "Master",
+                        );
+                        for bin in &self.session.project().bins {
+                            ui.selectable_value(
+                                &mut self.pool.bin,
+                                crate::pool::BinView::Bin(bin.id),
+                                &bin.name,
+                            );
+                        }
+                        for bin in &self.session.project().smart_bins {
+                            ui.selectable_value(
+                                &mut self.pool.bin,
+                                crate::pool::BinView::Smart(bin.id),
+                                &bin.name,
+                            );
+                        }
+                    });
+            });
+            self.pool_grid(&mut child, ctx);
+        } else {
+            self.color_gallery(ui, ctx, &c);
+        }
         self.color_viewer(ui, ctx, &c);
         self.color_nodes(ui, &c);
         self.color_clips(ui, ctx, &c);
@@ -2078,88 +2125,107 @@ impl StudioApp {
             .find_map(|t| picasso_core::Project::clip_at(t, at))
             .map(|clip| clip.id);
         let mut go = None;
-        for (n, clip) in clips.iter().enumerate() {
-            let x = 8.0 + 140.0 * n as f32;
-            if x > 1800.0 {
-                break;
-            }
-            let number = Rect::from_min_max(c.rv(x, 463.0), c.rv(x + 25.0, 478.0));
-            c.p.rect_filled(number, 2.0, Color32::from_rgb(20, 20, 24));
-            c.p.rect_stroke(
-                number,
-                2.0,
-                Stroke::new(1.0, Color32::from_rgb(70, 70, 76)),
-                StrokeKind::Inside,
-            );
-            crate::i18n::paint_text(&c.p,
-                number.center(),
-                Align2::CENTER_CENTER,
-                format!("{:02}", n + 1),
-                theme::semibold(9.5 * R),
-                TEXT,
-            );
-            let length = self
-                .project()
-                .fps
-                .timecode(clip.end.saturating_sub(clip.start));
-            crate::i18n::paint_text(&c.p,
-                c.rv(x + 30.0, 470.0),
-                Align2::LEFT_CENTER,
-                length,
-                theme::semibold(9.5 * R),
-                TEXT,
-            );
-            crate::i18n::paint_text(&c.p,
-                c.rv(x + 111.0, 470.0),
-                Align2::LEFT_CENTER,
-                &clip.track,
-                theme::regular(9.5 * R),
-                LABEL,
-            );
-            let pic = Rect::from_min_max(c.rv(x, 486.0), c.rv(x + 129.0, 557.0));
-            c.p.rect_filled(pic, 2.0, Color32::from_rgb(12, 12, 14));
-            if let Some(tex) = self.media_thumb(ctx, clip.media) {
-                c.p.image(
-                    tex,
-                    pic.shrink(1.5),
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-            c.p.rect_stroke(
-                pic,
-                2.0,
-                if current == Some(clip.id) {
-                    Stroke::new(1.5, Color32::from_rgb(226, 62, 52))
-                } else {
-                    Stroke::new(1.0, Color32::from_rgb(54, 54, 60))
-                },
-                StrokeKind::Inside,
-            );
-            let codec = self.codec_label(clip.media);
-            crate::i18n::paint_text(&c.p,
-                c.rv(x - 1.0, 570.0),
-                Align2::LEFT_CENTER,
-                codec,
-                theme::regular(10.0 * R),
-                TEXT,
-            );
-            if ui
-                .interact(
-                    Rect::from_min_max(number.min, pic.max),
-                    ui.id().with(("strip", clip.id.0)),
-                    Sense::click(),
-                )
-                .on_hover_text(format!(
-                    "{}  {}",
-                    self.tc(clip.start as i64),
-                    self.tc(clip.end as i64)
-                ))
-                .clicked()
-            {
-                go = Some((clip.id, clip.start));
-            }
-        }
+        let rect = c.rrect(4.0, 460.0, 1915.0, 587.0);
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .id_salt("color_clip_strip")
+                .max_rect(rect),
+            |ui| {
+                ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                egui::ScrollArea::horizontal()
+                    .id_salt("color_clip_scroll")
+                    .auto_shrink([false, false])
+                    .show_viewport(ui, |ui, viewport| {
+                        let step = (c.rv(148.0, 463.0).x - c.rv(8.0, 463.0).x).max(1.0);
+                        let height = (rect.height() - ui.spacing().scroll.bar_width - 4.0).max(1.0);
+                        ui.set_min_size(vec2(step * clips.len() as f32, height));
+                        let origin = ui.min_rect().min;
+                        let first = (viewport.min.x / step).floor().max(0.0) as usize;
+                        let end = ((viewport.max.x / step).ceil() as usize + 1).min(clips.len());
+                        for (n, clip) in clips.iter().enumerate().take(end).skip(first) {
+                            let tile = Rect::from_min_size(
+                                origin + vec2(n as f32 * step, 0.0),
+                                vec2(step - 6.0, height),
+                            );
+                            let response = ui
+                                .push_id(clip.id.0, |ui| ui.allocate_rect(tile, Sense::click()))
+                                .inner;
+                            let p = ui.painter_at(tile);
+                            let top = tile.top() + 4.0;
+                            let header = height.min(20.0);
+                            let number = Rect::from_min_size(
+                                pos2(tile.left() + 4.0, top),
+                                vec2(23.0, header),
+                            );
+                            p.rect_filled(number, 2.0, Color32::from_rgb(20, 20, 24));
+                            crate::i18n::paint_text(
+                                &p,
+                                number.center(),
+                                Align2::CENTER_CENTER,
+                                format!("{:02}", n + 1),
+                                theme::semibold(9.5 * R),
+                                TEXT,
+                            );
+                            crate::i18n::paint_text(
+                                &p,
+                                pos2(number.right() + 4.0, number.center().y),
+                                Align2::LEFT_CENTER,
+                                self.project()
+                                    .fps
+                                    .timecode(clip.end.saturating_sub(clip.start)),
+                                theme::regular(9.5 * R),
+                                TEXT,
+                            );
+                            let pic = Rect::from_min_max(
+                                pos2(tile.left() + 4.0, number.bottom() + 4.0),
+                                pos2(tile.right() - 2.0, tile.bottom() - 20.0),
+                            );
+                            p.rect_filled(pic, 2.0, Color32::from_rgb(12, 12, 14));
+                            if let Some(texture) = self.media_thumb(ctx, clip.media) {
+                                p.image(
+                                    texture,
+                                    pic.shrink(1.5),
+                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                            }
+                            p.rect_stroke(
+                                pic,
+                                2.0,
+                                Stroke::new(
+                                    if current == Some(clip.id) { 1.5 } else { 1.0 },
+                                    if current == Some(clip.id) {
+                                        Color32::from_rgb(226, 62, 52)
+                                    } else {
+                                        Color32::from_rgb(54, 54, 60)
+                                    },
+                                ),
+                                StrokeKind::Inside,
+                            );
+                            let codec = self.codec_label(clip.media);
+                            crate::i18n::paint_text(
+                                &p,
+                                pos2(tile.left() + 4.0, pic.bottom() + 4.0),
+                                Align2::LEFT_TOP,
+                                codec,
+                                theme::regular(10.0 * R),
+                                TEXT,
+                            );
+                            if response
+                                .on_hover_text(format!(
+                                    "{}  {}  {}",
+                                    clip.track,
+                                    self.tc(clip.start as i64),
+                                    self.tc(clip.end as i64)
+                                ))
+                                .clicked()
+                            {
+                                go = Some((clip.id, clip.start));
+                            }
+                        }
+                    });
+            },
+        );
         if let Some((id, start)) = go {
             self.playing = false;
             self.go_to(start);
@@ -2183,7 +2249,8 @@ impl StudioApp {
                 [c.rv(x, 593.0), c.rv(x, 615.0)],
                 Stroke::new(1.0, Color32::from_rgb(70, 70, 76)),
             );
-            crate::i18n::paint_text(&c.p,
+            crate::i18n::paint_text(
+                &c.p,
                 c.rv(x + 6.0, 603.0),
                 Align2::LEFT_CENTER,
                 self.tc(frame as i64),
@@ -2218,7 +2285,8 @@ impl StudioApp {
         for (i, (name, on, clips)) in videos.iter().enumerate() {
             let bottom = band_bottom - row_h * i as f32;
             let top = bottom - row_h + 1.0;
-            crate::i18n::paint_text(&c.p,
+            crate::i18n::paint_text(
+                &c.p,
                 c.rv(6.0, (top + bottom) / 2.0),
                 Align2::LEFT_CENTER,
                 name,

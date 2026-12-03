@@ -18,6 +18,7 @@ pub(crate) struct ImportedFile {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // choosing a folder is desktop only
 pub(crate) enum Incoming {
     Media(Vec<ImportedFile>),
+    PoolExchange { epoch: u64, revision: u64, read: Result<crate::pool_exchange::Read, String> },
     /// A project file: a project database or JSON text.
     Project {
         name: String,
@@ -161,12 +162,12 @@ impl Inbox {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn(future: impl Future<Output = ()> + Send + 'static) {
+pub(crate) fn spawn(future: impl Future<Output = ()> + Send + 'static) {
     std::thread::spawn(move || pollster::block_on(future));
 }
 
 #[cfg(target_arch = "wasm32")]
-fn spawn(future: impl Future<Output = ()> + 'static) {
+pub(crate) fn spawn(future: impl Future<Output = ()> + 'static) {
     wasm_bindgen_futures::spawn_local(future);
 }
 

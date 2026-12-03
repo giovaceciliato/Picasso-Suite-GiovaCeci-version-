@@ -42,6 +42,9 @@ pub enum Command {
         length: Option<u64>,
         default_duration: u64,
     },
+    ImportMediaBin { bin: crate::media_exchange::BinFile },
+    SetPoolMetadata { changes: Vec<crate::media_exchange::MetadataEdit> },
+    RenameMedia { media: MediaId, name: String },
     RemoveMedia {
         media: MediaId,
     },
@@ -545,6 +548,9 @@ impl Command {
             Self::RenameProject { .. } => "project.rename",
             Self::SetFormat { .. } => "project.set_format",
             Self::AddMedia { .. } => "media.add",
+            Self::ImportMediaBin { .. } => "media.import_bin",
+            Self::SetPoolMetadata { .. } => "media.metadata",
+            Self::RenameMedia { .. } => "media.rename",
             Self::RemoveMedia { .. } => "media.remove",
             Self::AddTrack { .. } => "track.add",
             Self::RemoveTrack { .. } => "track.remove",
@@ -642,6 +648,9 @@ impl Command {
             Self::RenameProject { .. } => "Rename project",
             Self::SetFormat { .. } => "Change format",
             Self::AddMedia { .. } => "Add media",
+            Self::ImportMediaBin { .. } => "Import bin",
+            Self::SetPoolMetadata { .. } => "Import metadata",
+            Self::RenameMedia { .. } => "Media name",
             Self::RemoveMedia { .. } => "Remove media",
             Self::AddTrack { .. } => "Add track",
             Self::RemoveTrack { .. } => "Delete track",
@@ -786,6 +795,13 @@ impl Command {
                     timecode: None,
                 });
                 Ok(Outcome::Media(id))
+            }
+            Self::ImportMediaBin { bin } => crate::media_exchange::import_bin(p, bin),
+            Self::SetPoolMetadata { changes } => crate::media_exchange::apply_metadata(p, changes),
+            Self::RenameMedia { media, name } => {
+                crate::media_exchange::check_name(&name)?;
+                p.media.iter_mut().find(|m| m.id == media).ok_or(EditError::NoSuchMedia)?.name = name;
+                Ok(Outcome::Media(media))
             }
             Self::RemoveMedia { media } => {
                 if p.media(media).is_none() {

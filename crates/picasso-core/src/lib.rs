@@ -21,6 +21,7 @@ pub mod fade_curve;
 pub mod generator;
 pub mod keyframe;
 pub mod multicam;
+pub mod media_exchange;
 pub mod otio;
 pub mod project;
 pub mod session;

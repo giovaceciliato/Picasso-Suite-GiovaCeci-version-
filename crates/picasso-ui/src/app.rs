@@ -1749,6 +1749,10 @@ impl StudioApp {
     pub(crate) fn process_inbox(&mut self) {
         for item in self.inbox.take() {
             match item {
+                Incoming::PoolExchange { epoch, revision, read } => {
+                    if epoch == self.epoch && revision == self.session.revision() { self.finish_pool_exchange(read); }
+                    else { self.info("The project changed while importing; choose the exchange file again"); }
+                }
                 Incoming::Media(files) => files.into_iter().for_each(|f| self.import_file(f)),
                 Incoming::Project { name, path, bytes } => self.open_bytes(&name, path, bytes),
                 Incoming::Saved {

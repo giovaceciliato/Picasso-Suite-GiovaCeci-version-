@@ -64,6 +64,90 @@ fn asset_library_remains_open_across_frames_and_can_close() {
     assert!(d.find("Add folder").is_none());
 }
 
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn color_media_pool_stays_on_color_and_clip_strip_reaches_later_clips() {
+    use picasso_core::{Command, MediaSource, Outcome, Project, Session};
+    let mut d = Driver::sized(egui::vec2(1920.0, 1080.0), 1.0);
+    let mut p = Project::new("Long Color timeline");
+    let Outcome::Media(media) = (Command::AddMedia {
+        name: "Color test".into(),
+        source: MediaSource::Solid { rgb: [10, 20, 30] },
+        length: None,
+        default_duration: 24,
+    })
+    .apply(&mut p)
+    .unwrap() else {
+        panic!("media");
+    };
+    let track = p.tracks[0].id;
+    for i in 0..30 {
+        Command::AddClip {
+            track,
+            media,
+            start: i * 24,
+            duration: Some(24),
+            with_sound: false,
+        }
+        .apply(&mut p)
+        .unwrap();
+    }
+    d.app.session = Session::new(p);
+    d.app.epoch += 1;
+    d.app.page = crate::app::Page::Color;
+    d.app.do_act(&d.ctx, crate::menu::Act::ShowMediaPool);
+    d.frames(4, vec![]);
+    assert_eq!(d.app.page, crate::app::Page::Color);
+    assert!(d.find("Import Media...").is_some());
+    if let Some(dir) = std::env::var_os("SHOT_DIR") {
+        let (w, h, px) = d.pixels();
+        image::save_buffer(
+            PathBuf::from(dir).join("color-media-pool.png"),
+            &px,
+            w as u32,
+            h as u32,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+    let gallery = d.find("Gallery").unwrap();
+    d.click(gallery);
+    assert!(!d.app.color.media_pool);
+    assert!(d.find("Import Media...").is_none());
+    assert!(d.find("30").is_none());
+    let strip = d.find("01").expect("first clip");
+    d.frames(3, vec![Event::PointerMoved(strip)]);
+    d.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        phase: egui::TouchPhase::Move,
+        delta: egui::vec2(-10000.0, 0.0),
+        modifiers: Default::default(),
+    }]);
+    d.frames(45, vec![]);
+    let last = d.find("30").expect("last clip after scrolling");
+    if let Some(dir) = std::env::var_os("SHOT_DIR") {
+        let (w, h, px) = d.pixels();
+        image::save_buffer(
+            PathBuf::from(dir).join("color-pool-scroll.png"),
+            &px,
+            w as u32,
+            h as u32,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+    d.click(last);
+    assert_eq!(
+        d.app.playhead,
+        29 * 24,
+        "last={last:?}, selected={:?}",
+        d.app.selection
+    );
+    assert_eq!(
+        d.app.selection,
+        d.app.project().tracks[0].clips.last().map(|c| c.id)
+    );
+}
 /// A LUT browser opened by a toolbar/menu action must still accept input on later frames.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
@@ -111,6 +195,7 @@ impl Driver {
     }
 
     fn frame(&mut self, events: Vec<Event>) {
+        if let Some(previous)=&mut self.last { for id in previous.textures_delta.free.drain() {self.textures.remove(&id);} }
         self.time += 0.016;
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -271,6 +356,8 @@ impl Driver {
         (w, h, img)
     }
 }
+
+impl Drop for Driver {fn drop(&mut self){if let Some(last)=&mut self.last{last.textures_delta.clear();}}}
 
 /// Opens Effects, then each entry of `path` in turn (the pointer rests on it so a submenu opens),
 /// and saves the part of the window that the open menus cover.

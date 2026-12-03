@@ -1625,7 +1625,12 @@ impl StudioApp {
                 }
             }
             Act::ShowMixer => self.go_to_page(Page::Audio),
+            Act::ShowMediaPool if self.page == Page::Color => self.color.media_pool = !self.color.media_pool,
             Act::ShowMediaPool => self.go_to_page(Page::Media),
+            Act::ImportBin => self.pick_pool_exchange(ctx, true),
+            Act::ExportBin => self.export_pool_exchange(ctx, true),
+            Act::ImportPoolMetadata => self.pick_pool_exchange(ctx, false),
+            Act::ExportPoolMetadata => self.export_pool_exchange(ctx, false),
             Act::ShowEditIndex => self.extra.edit_index = !self.extra.edit_index,
             Act::TimecodeWindow => self.extra.timecode_window = !self.extra.timecode_window,
             Act::PlayAroundMark => self.play_around_mark(),

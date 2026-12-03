@@ -1,6 +1,7 @@
 //! The media pool: thumbnails of the media, and the Media page.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use egui::{
     vec2, Color32, ColorImage, Context, Rect, Sense, StrokeKind, TextureHandle, TextureId,
@@ -69,6 +70,7 @@ pub(crate) fn kind_name(source: &MediaSource) -> &'static str {
 }
 
 struct Thumb {
+    used: u64,
     source: MediaSource,
     generation: u64,
     /// Whether the picture was final. One still waiting for a video picture is made again when
@@ -80,6 +82,9 @@ struct Thumb {
 
 pub(crate) struct Pool {
     thumbs: HashMap<MediaId, Thumb>,
+    thumb_clock: u64,
+    item_key: Option<(u64, u64, String, BinView, PoolSort)>,
+    items: Arc<[MediaItem]>,
     solid: [u8; 3],
     from: [u8; 3],
     to: [u8; 3],
@@ -99,6 +104,9 @@ impl Default for Pool {
     fn default() -> Self {
         Self {
             thumbs: HashMap::new(),
+            thumb_clock: 0,
+            item_key: None,
+            items: Arc::from([]),
             solid: [20, 140, 150],
             from: [250, 120, 40],
             to: [60, 20, 110],
@@ -131,8 +139,10 @@ impl Pool {
         cache: &MediaCache,
         generation: u64,
     ) -> Option<TextureId> {
+        self.thumb_clock = self.thumb_clock.wrapping_add(1);
         let video = cache.thumbnail_generation();
-        if let Some(t) = self.thumbs.get(&item.id) {
+        if let Some(t) = self.thumbs.get_mut(&item.id) {
+            t.used = self.thumb_clock;
             if t.source == item.source
                 && t.generation == generation
                 && (t.exact || t.video == video)
@@ -155,9 +165,13 @@ impl Pool {
         let texture =
             ctx.load_texture(format!("thumb{}", item.id.0), image, TextureOptions::LINEAR);
         let id = texture.id();
+        if self.thumbs.len() >= 512 {
+            if let Some(old) = self.thumbs.iter().min_by_key(|(_, t)| t.used).map(|(id, _)| *id) { self.thumbs.remove(&old); }
+        }
         self.thumbs.insert(
             item.id,
             Thumb {
+                used: self.thumb_clock,
                 source: item.source.clone(),
                 generation,
                 exact,
@@ -246,6 +260,58 @@ impl StudioApp {
         items
     }
 
+    pub(super) fn cached_pool_items(&mut self) -> Arc<[MediaItem]> {
+        let valid = match self.pool.bin {
+            BinView::Master => true,
+            BinView::Bin(id) => self.project().bins.iter().any(|b| b.id == id),
+            BinView::Smart(id) => self.project().smart_bins.iter().any(|b| b.id == id),
+        };
+        if !valid {
+            self.pool.bin = BinView::Master;
+        }
+        if self
+            .selected_media
+            .is_some_and(|id| self.project().media(id).is_none())
+        {
+            self.selected_media = None;
+        }
+        let key = (
+            self.epoch,
+            self.session.revision(),
+            self.pool.search.clone(),
+            self.pool.bin,
+            self.pool.sort,
+        );
+        if self.pool.item_key.as_ref() != Some(&key) {
+            if self
+                .pool
+                .item_key
+                .as_ref()
+                .is_some_and(|k| k.0 != self.epoch)
+            {
+                self.pool.thumbs.clear();
+            }
+            let live: HashSet<_> = self.project().media.iter().map(|m| m.id).collect();
+            self.pool.thumbs.retain(|id, _| live.contains(id));
+            self.pool.items = self.pool_items().into();
+            self.pool.item_key = Some(key);
+        }
+        self.pool.items.clone()
+    }
+
+    fn choose_pool_media(&mut self, id: MediaId, activate: bool) {
+        self.selected_media = Some(id);
+        if self.page == crate::app::Page::Color {
+            if let Some(clip) = self.strip_clips().into_iter().find(|c| c.media == id) {
+                self.playing = false;
+                self.go_to(clip.start);
+                self.select_only(clip.id);
+            }
+        } else if activate {
+            self.insert_media(id);
+        }
+    }
+
     /// The name of the bin the pool shows.
     pub(crate) fn pool_bin_title(&self) -> String {
         let project = self.project();
@@ -332,8 +398,9 @@ impl StudioApp {
             }
         });
         if ui.button("New Bin with This Clip").clicked() {
+            let before = self.project().bins.len();
             self.new_bin();
-            if let Some(b) = self.project().bins.last().map(|b| b.id) {
+            if let Some(b) = self.project().bins.last().filter(|_| self.project().bins.len()>before).map(|b| b.id) {
                 self.run(Command::SetMediaBin {
                     media: id,
                     bin: Some(b),
@@ -414,11 +481,7 @@ impl StudioApp {
                 }
             });
         }
-        let items: Vec<(MediaId, String, MediaItem)> = self
-            .pool_items()
-            .into_iter()
-            .map(|m| (m.id, m.name.clone(), m))
-            .collect();
+        let items = self.cached_pool_items();
         if items.is_empty() {
             if !self.pool.search.is_empty() {
                 ui.label(egui::RichText::new("No clips match").color(theme::TEXT_DIM));
@@ -429,28 +492,21 @@ impl StudioApp {
             self.pool_list(ui, &items);
             return;
         }
-        let textures: Vec<Option<TextureId>> = {
-            let Self {
-                pool,
-                cache,
-                media_generation,
-                session,
-                ..
-            } = self;
-            items
-                .iter()
-                .map(|(_, _, item)| {
-                    pool.thumb(ctx, session.project(), item, cache, *media_generation)
-                })
-                .collect()
-        };
         let scale = 0.7 + 0.9 * self.pool.zoom.clamp(0.0, 1.0);
         let thumb = THUMB * scale;
+        let cell = vec2(thumb.x + 8.0, thumb.y + 28.0);
+        let columns = ((ui.available_width() + ui.spacing().item_spacing.x)
+            / (cell.x + ui.spacing().item_spacing.x))
+            .floor()
+            .max(1.0) as usize;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for ((id, name, item), texture) in items.iter().zip(textures) {
+            .id_salt("pool_grid_scroll")
+            .show_rows(ui, cell.y, items.len().div_ceil(columns), |ui, rows| {
+                for row in rows {
+                ui.horizontal(|ui| {
+                    for item in items.iter().skip(row*columns).take(columns) {
+                        let (id, name)=(&item.id,&item.name);
                         let (rect, response) = ui.allocate_exact_size(
                             vec2(thumb.x + 8.0, thumb.y + 28.0),
                             Sense::click_and_drag(),
@@ -459,6 +515,7 @@ impl StudioApp {
                         if !ui.is_rect_visible(rect) {
                             continue;
                         }
+                        let texture = self.media_thumb(ctx,*id);
                         let painter = ui.painter_at(rect);
                         let selected = self.selected_media == Some(*id);
                         let picture = Rect::from_min_size(rect.min + vec2(4.0, 4.0), thumb);
@@ -502,13 +559,13 @@ impl StudioApp {
                             Color32::from_rgb(176, 176, 182),
                         );
                         if response.clicked() || response.drag_started() {
-                            self.selected_media = Some(*id);
+                            self.choose_pool_media(*id,false);
                         }
                         if response.drag_started() {
                             response.dnd_set_drag_payload(*id);
                         }
                         if response.double_clicked() {
-                            self.insert_media(*id);
+                            self.choose_pool_media(*id,true);
                         }
                         let facts = self
                             .media_facts
@@ -516,54 +573,58 @@ impl StudioApp {
                             .map(|f| f.summary())
                             .filter(|t| !t.is_empty())
                             .map_or(String::new(), |t| format!("\n{t}"));
-                        let response = response.on_hover_text(format!(
-                            "{name}{facts}\nDouble-click to add at the playhead, or drag to the timeline"
-                        ));
+                        let hint=if self.page==crate::app::Page::Color { "Select to grade its first timeline instance; Insert at Playhead is in the context menu" } else { "Double-click to add at the playhead, or drag to the timeline" };
+                        let response=response.on_hover_text(format!("{name}{facts}\n{hint}"));
                         response.context_menu(|ui| self.media_menu(ui, *id));
                     }
                 });
+                }
             });
     }
 
     /// The list view: one row per item with its type, length and size.
-    fn pool_list(&mut self, ui: &mut Ui, items: &[(MediaId, String, MediaItem)]) {
+    fn pool_list(&mut self, ui: &mut Ui, items: &[MediaItem]) {
         let fps = self.project().fps;
+        ui.small("Clip Name · Type · Duration");
+        let height =
+            ui.text_style_height(&egui::TextStyle::Button) + ui.spacing().button_padding.y * 2.0;
         egui::ScrollArea::vertical()
+            .id_salt("pool_list_scroll")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Grid::new("pool_list")
-                    .striped(true)
-                    .num_columns(4)
-                    .min_col_width(60.0)
-                    .show(ui, |ui| {
-                        for h in ["Clip Name", "Type", "Duration", "Details"] {
-                            ui.strong(h);
-                        }
-                        ui.end_row();
-                        for (id, name, item) in items {
-                            let selected = self.selected_media == Some(*id);
-                            let r = ui.selectable_label(selected, name);
-                            let r = r.interact(Sense::click_and_drag());
-                            if r.clicked() || r.drag_started() {
-                                self.selected_media = Some(*id);
-                            }
-                            if r.drag_started() {
-                                r.dnd_set_drag_payload(*id);
-                            }
-                            if r.double_clicked() {
-                                self.insert_media(*id);
-                            }
-                            r.context_menu(|ui| self.media_menu(ui, *id));
-                            ui.label(kind_name(&item.source));
-                            ui.monospace(item.length.map_or("--".into(), |l| fps.timecode(l)));
-                            let facts = self
-                                .media_facts
-                                .get(id)
-                                .map_or(String::new(), |f| f.summary());
-                            ui.label(facts);
-                            ui.end_row();
-                        }
-                    });
+            .show_rows(ui, height, items.len(), |ui, rows| {
+                for row in rows {
+                    let item = &items[row];
+                    let name = &item.name;
+                    let selected = self.selected_media == Some(item.id);
+                    let label = format!(
+                        "{} · {} · {}",
+                        name,
+                        kind_name(&item.source),
+                        item.length.map_or("--".into(), |l| fps.timecode(l))
+                    );
+                    let response = ui.add_sized(
+                        [ui.available_width(), height],
+                        egui::Button::selectable(selected, label)
+                            .truncate()
+                            .sense(Sense::click_and_drag()),
+                    );
+                    if response.clicked() || response.drag_started() {
+                        self.choose_pool_media(item.id, false);
+                    }
+                    if response.drag_started() {
+                        response.dnd_set_drag_payload(item.id);
+                    }
+                    if response.double_clicked() {
+                        self.choose_pool_media(item.id, true);
+                    }
+                    let facts = self
+                        .media_facts
+                        .get(&item.id)
+                        .map_or(String::new(), |f| f.summary());
+                    response
+                        .on_hover_text(format!("{name}\n{facts}"))
+                        .context_menu(|ui| self.media_menu(ui, item.id));
+                }
             });
     }
 
@@ -577,5 +638,105 @@ impl StudioApp {
         }) {
             self.selected_media = Some(id);
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app(ctx: &Context, count: u64) -> StudioApp {
+        let mut a = StudioApp::new(ctx);
+        let mut p = picasso_core::Project::new("Pool test");
+        p.media = (0..count)
+            .map(|i| MediaItem {
+                id: MediaId(1000 + i),
+                name: format!("Shot {i:05}"),
+                source: MediaSource::Solid { rgb: [10, 30, 50] },
+                length: None,
+                default_duration: 24,
+                bin: None,
+                timecode: None,
+            })
+            .collect();
+        a.session = picasso_core::Session::new(p);
+        a
+    }
+    #[test]
+    fn thousands_of_items_only_make_visible_thumbnails() {
+        let ctx = Context::default();
+        crate::theme::install(&ctx);
+        let mut a = app(&ctx, 10_000);
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))),
+                    ..Default::default()
+                },
+                |ui| a.pool_grid(ui, &ctx),
+            );
+            out.textures_delta.clear();
+        }
+        assert!(!a.pool.thumbs.is_empty());
+        assert!(a.pool.thumbs.len() < 30);
+        assert!(!a.pool.thumbs.contains_key(&MediaId(10999)));
+        let first = a.cached_pool_items();
+        let same = a.cached_pool_items();
+        assert!(Arc::ptr_eq(&first, &same));
+        a.pool.search = "09999".into();
+        let filtered = a.cached_pool_items();
+        assert_eq!(filtered.len(), 1);
+        a.run(Command::RenameMedia {
+            media: filtered[0].id,
+            name: "renamed".into(),
+        });
+        assert!(a.cached_pool_items().is_empty());
+    }
+    #[test]
+    fn color_selection_never_inserts_another_clip() {
+        let ctx = Context::default();
+        let mut a = app(&ctx, 1);
+        let media = a.project().media[0].id;
+        let track = a.project().tracks[0].id;
+        a.run(Command::AddClip {
+            track,
+            media,
+            start: 48,
+            duration: Some(24),
+            with_sound: false,
+        });
+        a.page = crate::app::Page::Color;
+        let before = a.project().clone();
+        a.choose_pool_media(media, true);
+        assert_eq!(a.project(), &before);
+        assert_eq!(a.playhead, 48);
+        assert_eq!(a.selection, Some(before.tracks[0].clips[0].id));
+        a.do_act(&ctx, crate::menu::Act::ShowMediaPool);
+        assert!(a.color.media_pool);
+        assert_eq!(a.page, crate::app::Page::Color);
+    }
+    #[test]
+    fn cached_items_do_not_survive_a_project_switch_with_reused_ids() {
+        let ctx = Context::default();
+        let mut a = app(&ctx, 1);
+        let before = a.cached_pool_items();
+        let mut p = a.project().clone();
+        p.media[0].name = "Other project".into();
+        a.session = picasso_core::Session::new(p);
+        a.epoch += 1;
+        let after = a.cached_pool_items();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert_eq!(after[0].name, "Other project");
+    }
+    #[test]
+    fn thumbnails_are_bounded_and_evicted_items_can_be_requested_again() {
+        let ctx = Context::default();
+        let mut a = app(&ctx, 520);
+        let ids: Vec<_> = a.project().media.iter().map(|m| m.id).collect();
+        for id in &ids {
+            assert!(a.media_thumb(&ctx, *id).is_some());
+        }
+        assert_eq!(a.pool.thumbs.len(), 512);
+        assert!(!a.pool.thumbs.contains_key(&ids[0]));
+        assert!(a.media_thumb(&ctx, ids[0]).is_some());
+        assert_eq!(a.pool.thumbs.len(), 512);
     }
 }

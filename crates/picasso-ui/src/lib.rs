@@ -47,6 +47,7 @@ mod multicam_ui;
 mod panels;
 mod platform;
 mod pool;
+mod pool_exchange;
 mod prefs;
 mod project_manager;
 mod proxy;

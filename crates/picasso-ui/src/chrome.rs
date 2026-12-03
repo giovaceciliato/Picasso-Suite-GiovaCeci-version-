@@ -1058,9 +1058,9 @@ impl StudioApp {
             ),
             Page::Color => (
                 vec![
-                    it(Icon::Gallery, "Gallery", true, false),
+                    it(Icon::Gallery, "Gallery", !self.color.media_pool, false),
                     it(Icon::LutGrid, "LUTs", false, false),
-                    it(Icon::PhotoMusic, "Media Pool", false, false),
+                    it(Icon::PhotoMusic, "Media Pool", self.color.media_pool, false),
                     it(Icon::ClipFrame, "Clips", false, true),
                 ],
                 vec![
@@ -1117,6 +1117,8 @@ impl StudioApp {
                 self.effects_library_open = !self.effects_library_open;
                 ctx.request_repaint();
             }
+            (P::Color, "Media Pool") => self.color.media_pool = !self.color.media_pool,
+            (P::Color, "Gallery") => self.color.media_pool = false,
             (_, "Media Pool") | (_, "Media Storage") => self.import_dialog(ctx),
             (_, "Effects") if page != P::Color => self.page = P::Effects,
             (_, "Effects") => self.page = P::Effects,
